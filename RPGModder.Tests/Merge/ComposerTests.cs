@@ -134,7 +134,8 @@ public sealed class ComposerTests
     {
         ModSource Effects(string modId, int code)
         {
-            return FileMod(modId, Items, EditItems(items => items[2]!["effects"] = new JArray(new JObject { ["code"] = code })));
+            // Both mods replace the one vanilla effect, so the change is one run the two make differently.
+            return FileMod(modId, Items, EditItems(items => items[1]!["effects"] = new JArray(new JObject { ["code"] = code })));
         }
 
         const string events = "[null,{\"id\":1,\"list\":[{\"code\":0}]}]";

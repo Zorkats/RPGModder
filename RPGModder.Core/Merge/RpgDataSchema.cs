@@ -85,6 +85,9 @@ public static class RpgDataSchema
     private const string IdProperty = "id";
 
     private const string PagesPath = "pages";
+    private const string TilesPath = "data";
+    private const string WidthPath = "width";
+    private const string HeightPath = "height";
 
     private static readonly HashSet<string> ConfigSaveNames = new(StringComparer.Ordinal)
     {
@@ -507,6 +510,31 @@ public static class RpgDataSchema
         }
 
         return segments.Count < 3 || segments[1].Name is not null || segments[2].Name != "list";
+    }
+
+    /// <summary>
+    /// GR-K4: the list a map's <c>width</c> or <c>height</c> lays out, its tiles at <c>data</c>, or <c>null</c> for any
+    /// other place.
+    /// </summary>
+    internal static string? ResizedListOf(RecordKey key, string path)
+    {
+        return IsMapFile(key.File) && key.IsWholeFile && (path == WidthPath || path == HeightPath) ? TilesPath : null;
+    }
+
+    /// <summary>
+    /// GR-K4: whether a map's <c>width</c> or <c>height</c> differs from vanilla's. Then every tile index means
+    /// another place, even when the count of tiles is the same, so the tiles are one value.
+    /// </summary>
+    internal static bool IsResized(JObject vanillaMap, JObject moddedMap)
+    {
+        return !JToken.DeepEquals(vanillaMap[WidthPath], moddedMap[WidthPath]) ||
+               !JToken.DeepEquals(vanillaMap[HeightPath], moddedMap[HeightPath]);
+    }
+
+    /// <summary>The map-level path of a map's tiles.</summary>
+    internal static bool IsTilesPath(string path)
+    {
+        return path == TilesPath;
     }
 
     /// <summary>The config save forms 2a decodes. Only <see cref="MergeFileKind.ConfigSave"/> files are asked.</summary>
