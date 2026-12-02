@@ -133,9 +133,14 @@ public sealed class MapMergeContractTests
     [Fact]
     public void Compose_MapEventPageSettingVersusListClash_DistinguishesPageClashFromLogicClash()
     {
+        // The page waits once; each mod replaces the wait with a command of its own, one run changed two ways.
+        string vanilla = VanillaMapJson.Replace(
+            "\"list\":[{\"code\":0,\"indent\":0,\"parameters\":[]}],\"moveFrequency\"",
+            "\"list\":[{\"code\":230,\"indent\":0,\"parameters\":[60]},{\"code\":0,\"indent\":0,\"parameters\":[]}],\"moveFrequency\"",
+            StringComparison.Ordinal);
         BaseFileSet baseFiles = BaseFileSet.From(new[]
         {
-            CreateBaseFile("data/Map001.json", VanillaMapJson)
+            CreateBaseFile("data/Map001.json", vanilla)
         });
 
         RecordKey event1Key = new("data/map001.json", "event:1");

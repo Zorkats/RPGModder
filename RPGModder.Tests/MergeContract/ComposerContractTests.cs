@@ -47,7 +47,7 @@ public sealed class ComposerContractTests
     {
         BaseFileSet baseFiles = BaseFileSet.From(new[]
         {
-            CreateBaseFile("data/Items.json", "[null,{\"id\":1,\"name\":\"Herb\",\"effects\":[]}]"),
+            CreateBaseFile("data/Items.json", "[null,{\"id\":1,\"name\":\"Herb\",\"effects\":[{\"code\":10}]}]"),
             CreateBaseFile("data/CommonEvents.json", "[null,{\"id\":1,\"name\":\"Evt\",\"list\":[]}]")
         });
 

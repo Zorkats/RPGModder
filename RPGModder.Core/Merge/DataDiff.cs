@@ -12,6 +12,7 @@ internal sealed class DataDiff
     private readonly string _fileKey;
     private readonly string? _sourceFile;
     private readonly List<ChangeOp> _ops = new();
+    private bool _mapResized;
 
     private DataDiff(string modId, string fileKey, string? sourceFile)
     {
@@ -73,6 +74,7 @@ internal sealed class DataDiff
     /// </summary>
     private void CompareMap(JObject vanilla, JObject modded)
     {
+        _mapResized = RpgDataSchema.IsResized(vanilla, modded);
         JToken? vanillaEvents = vanilla[RpgDataSchema.EventsProperty];
         if (!RpgDataSchema.IsEventList(vanillaEvents) || modded[RpgDataSchema.EventsProperty] is not JArray moddedEvents)
         {
@@ -185,7 +187,7 @@ internal sealed class DataDiff
             case ArrayPolicy.Commands:
                 Add(record, path, ChangeKind.EditCommands, modded);
                 break;
-            case ArrayPolicy.Positional when vanilla.Count == modded.Count:
+            case ArrayPolicy.Positional when vanilla.Count == modded.Count && !IsResizedTiles(record, path):
                 for (int index = 0; index < vanilla.Count; index++)
                 {
                     CompareValue(record, MergePath.Index(path, index), vanilla[index], modded[index]);
@@ -196,10 +198,16 @@ internal sealed class DataDiff
                 CompareKeyed(record, path, vanilla, modded);
                 break;
             default:
-                // Atomic, and a Positional array whose length changed (one value until GR-K4 in 2b).
+                // Atomic, and a Positional array whose length changed or a resized map's tiles: one value, and
+                // GR-K4 clusters the map's size with it in Compose.
                 Add(record, path, ChangeKind.SetLeaf, modded);
                 break;
         }
+    }
+
+    private bool IsResizedTiles(string record, string path)
+    {
+        return _mapResized && record == RecordKey.WholeFile && RpgDataSchema.IsTilesPath(path);
     }
 
     private void CompareKeyed(string record, string path, JArray vanilla, JArray modded)

@@ -8,10 +8,10 @@ namespace RPGModder.Core.Merge;
 
 /// <summary>
 /// Composes the change sets of every enabled mod into one plan (guide 3.4) and applies the stored choices
-/// (guide 3.5). The result does not depend on the order of the inputs (GR-C4); priority is read only by the two
-/// plugin order defaults, which name profile order. Nothing is merged by text, pattern or load order (GR-C11).
+/// (guide 3.5). The result does not depend on the order of the inputs (GR-C4); priority is read only where a rule
+/// names profile order, as the order defaults. Nothing is merged by text, pattern or load order (GR-C11).
 /// </summary>
-public static class Composer
+public static partial class Composer
 {
     /// <param name="remapPlan">
     /// The plan, when lane A ran <see cref="IdRemapPlanner"/>: an <c>IdClash</c> one of its offers settles lists
@@ -61,11 +61,12 @@ public static class Composer
         var ops = new List<MergedOp>();
         var collisions = new List<(Collision Collision, CollisionOutcome Outcome)>();
         IReadOnlyList<IdRemap> offers = remapPlan?.Offers ?? [];
+        var bases = new BaseRoots(baseFiles);
         List<OpGroup> groups = DropFiller(Group(ordered), changeSets, priorities);
         groups = FoldSharedNames(DropPaddingNames(groups, systemRoot), remapPlan, priorities);
         foreach (List<OpGroup> cluster in Cluster(groups))
         {
-            ComposeCluster(cluster, choices, priorities, offers, ops, collisions, diagnostics);
+            ComposeCluster(cluster, bases, choices, priorities, offers, ops, collisions, diagnostics);
         }
 
         foreach (SharedStateId shared in remapPlan?.SharedStateIds ?? [])
@@ -287,11 +288,22 @@ public static class Composer
         return clusters;
     }
 
+    /// <summary>
+    /// The group a group's choice is made with: a whole-file op, else the nearest ancestor path, else the group
+    /// itself. GR-K4: a map's <c>width</c> and <c>height</c> go with its whole <c>data</c>, since tiles a resize lays
+    /// out again are only right with the size they were laid out for.
+    /// </summary>
     private static OpGroup HeadOf(OpGroup group, Dictionary<(string File, string Record, string Path), OpGroup> byPlace)
     {
         if (byPlace.TryGetValue((group.Key.File, RecordKey.WholeFile, ""), out OpGroup? wholeFile))
         {
             return wholeFile;
+        }
+
+        if (RpgDataSchema.ResizedListOf(group.Key, group.Path) is string tiles &&
+            byPlace.TryGetValue((group.Key.File, group.Key.Record, tiles), out OpGroup? data))
+        {
+            return data;
         }
 
         foreach (string ancestor in MergePath.Ancestors(group.Path))
@@ -307,6 +319,7 @@ public static class Composer
 
     private static void ComposeCluster(
         List<OpGroup> cluster,
+        BaseRoots bases,
         ILookup<string, Resolution> choices,
         Dictionary<string, int> priorities,
         IReadOnlyList<IdRemap> offers,
@@ -314,6 +327,11 @@ public static class Composer
         List<(Collision, CollisionOutcome)> collisions,
         List<OperationDiagnostic> diagnostics)
     {
+        if (TryComposeList(cluster, bases, choices, priorities, ops, collisions, diagnostics))
+        {
+            return;
+        }
+
         List<string> mods = cluster
             .SelectMany(group => group.Variants)
             .SelectMany(variant => variant.ModIds)
@@ -321,7 +339,8 @@ public static class Composer
             .OrderBy(id => id, StringComparer.Ordinal)
             .ToList();
 
-        bool clash = cluster.Count == 1 ? cluster[0].Variants.Count > 1 : mods.Count > 1;
+        // Mods that made one change together, such as two equal resizes with their tiles (GR-K4), do not clash.
+        bool clash = cluster.Count == 1 ? cluster[0].Variants.Count > 1 : mods.Count > 1 && !MadeTogether(cluster);
         if (!clash)
         {
             foreach (OpGroup group in cluster)
@@ -344,11 +363,12 @@ public static class Composer
                 // Unresolved: the plan is not deployable and the clashing ops are described by the collision.
                 break;
             case ResolutionKind.PickMod when cluster.Count > 1 && !IsHeadMod(cluster[0], outcome.ModId!):
-                // Choosing a change inside the head keeps every inner change: only the head is dropped, and the
-                // inner ops are composed again, so a clash among them becomes a collision of its own (seam 11).
-                foreach (List<OpGroup> inner in Cluster(cluster.Skip(1).ToList()))
+                // Choosing a change inside the head keeps every inner change: the head is dropped with what only its
+                // mods changed inside it, such as a resize's width and height (GR-K4), and the inner ops are composed
+                // again, so a clash among them becomes a collision of its own (seam 11).
+                foreach (List<OpGroup> inner in Cluster(WithoutHeadMods(cluster)))
                 {
-                    ComposeCluster(inner, choices, priorities, offers, ops, collisions, diagnostics);
+                    ComposeCluster(inner, bases, choices, priorities, offers, ops, collisions, diagnostics);
                 }
 
                 break;
@@ -367,7 +387,7 @@ public static class Composer
 
                 break;
             default:
-                // Decide accepts only kinds in Allowed, and no cluster kind of 2a allows another choice.
+                // Decide accepts only kinds in Allowed, and no kind a cluster can carry allows another choice.
                 throw new UnreachableException($"Resolution {kind} is not applied to {collision.Kind}.");
         }
     }
@@ -561,6 +581,35 @@ public static class Composer
         return head.Variants.Any(variant => variant.ModIds.Contains(modId, StringComparer.Ordinal));
     }
 
+    /// <summary>Every group holds one variant, and every variant the same mods.</summary>
+    private static bool MadeTogether(List<OpGroup> cluster)
+    {
+        if (cluster.Any(group => group.Variants.Count != 1))
+        {
+            return false;
+        }
+
+        List<string> first = cluster[0].Variants[0].ModIds.Order(StringComparer.Ordinal).ToList();
+        return cluster.All(group => group.Variants[0].ModIds.Order(StringComparer.Ordinal).SequenceEqual(first, StringComparer.Ordinal));
+    }
+
+    /// <summary>The inner groups of a cluster without the variants whose mods all changed the head, empty groups left out.</summary>
+    private static List<OpGroup> WithoutHeadMods(List<OpGroup> cluster)
+    {
+        var inner = new List<OpGroup>();
+        foreach (OpGroup group in cluster.Skip(1))
+        {
+            var kept = new OpGroup(group.Key, group.Path);
+            kept.Variants.AddRange(group.Variants.Where(variant => !variant.ModIds.All(id => IsHeadMod(cluster[0], id))));
+            if (kept.Variants.Count > 0)
+            {
+                inner.Add(kept);
+            }
+        }
+
+        return inner;
+    }
+
     private static Collision MakeCollision(List<OpGroup> cluster, List<string> mods)
     {
         OpGroup head = cluster[0];
@@ -713,7 +762,7 @@ public static class Composer
                (resolution.ModId is not null && collision.ModIds.Contains(resolution.ModId, StringComparer.Ordinal));
     }
 
-    /// <summary>The "Blocks deploy until resolved" column of guide 3.5, for slice 2a.</summary>
+    /// <summary>The "Blocks deploy until resolved" column of guide 3.5.</summary>
     private static bool IsBlocking(CollisionKind kind)
     {
         return kind switch
@@ -728,7 +777,7 @@ public static class Composer
     }
 
     /// <summary>
-    /// The "Allowed resolutions" column of guide 3.5 for slice 2a, in declaration order. <c>Remap</c> is added by
+    /// The "Allowed resolutions" column of guide 3.5, in declaration order. <c>Remap</c> is added by
     /// <see cref="OfferRemaps"/> (2r) and <c>Gate</c> comes with 2c; a <c>SwitchBandConflict</c> is settled by moving the band, never by a choice.
     /// </summary>
     private static IReadOnlyList<ResolutionKind> AllowedFor(CollisionKind kind)
@@ -748,7 +797,7 @@ public static class Composer
     }
 
     /// <summary>
-    /// The "Default" column of guide 3.5 for slice 2a. Only the order kinds and <c>StateIdOverlap</c> have one; a
+    /// The "Default" column of guide 3.5. Only the order kinds and <c>StateIdOverlap</c> have one; a
     /// <c>BaseMismatch</c> waits for the player to accept that mod (owner decision, 2026-11-12).
     /// </summary>
     private static ResolutionKind? DefaultFor(CollisionKind kind)
